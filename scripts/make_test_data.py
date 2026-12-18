@@ -138,6 +138,12 @@ def main():
     write_fasta(out / 'references' / 'cho_mini.fa', list(genome.items()))
     write_fasta(out / 'references' / 'LP247_mini.fa', [(CONSTRUCT_NAME, construct)])
 
+    # The two joined, as BUILD_REFERENCE publishes them: the input for the
+    # prebuilt-reference route, where reference_dir holds only this file.
+    (out / 'references-prebuilt').mkdir()
+    write_fasta(out / 'references-prebuilt' / f'cho_mini__{CONSTRUCT_NAME}.fa',
+                list(genome.items()) + [(CONSTRUCT_NAME, construct)])
+
     truth = {
         'integration': INTEGRATION,
         'construct_contig': CONSTRUCT_NAME,
@@ -171,7 +177,18 @@ def main():
 
         rng.shuffle(reads)
         write_fastq(out / 'fastq' / sample_id / 'reads.fastq.gz', reads)
+        if sample_id == 'SAMPLE1__rep1__barcode01':
+            rep1_reads = reads
         truth['samples'][sample_id] = {'junction_reads': n_junction, 'chimeras': chimeras}
+
+    # The same reads split across chunks, the way MinKNOW writes a barcode
+    # (fastq_pass/barcodeNN/*_0.fastq.gz, *_1.fastq.gz, ...), so the join in
+    # PREPARE_READS is covered by a test.
+    chunk_dir = out / 'fastq_chunked' / 'barcode01'
+    per_chunk = -(-len(rep1_reads) // 3)
+    for i in range(3):
+        write_fastq(chunk_dir / f'PBO00000_pass_barcode01_test_{i}.fastq.gz',
+                    rep1_reads[i * per_chunk:(i + 1) * per_chunk])
 
     # The same reads as an unaligned BAM, so the bam_pass route (what dorado
     # writes by default now) is covered by a test as well.
