@@ -21,6 +21,7 @@ include { SAMTOOLS_FLAGSTAT  } from './modules/samtools/flagstat/main.nf'
 //
 include { PREPARE_READS            } from './modules/local/prepare_reads/main.nf'
 include { BUILD_REFERENCE          } from './modules/local/build_reference/main.nf'
+include { PREBUILT_REFERENCE       } from './modules/local/prebuilt_reference/main.nf'
 include { CONSTRUCT_HOMOLOGY       } from './modules/local/construct_homology/main.nf'
 include { EXTRACT_CONSTRUCT_READS  } from './modules/local/extract_construct_reads/main.nf'
 include { JUNCTION_POSITIONS       } from './modules/local/junction_positions/main.nf'
@@ -29,30 +30,57 @@ include { JUNCTION_MATRIX          } from './modules/local/junction_matrix/main.
 include { READ_ARCHITECTURE        } from './modules/local/read_architecture/main.nf'
 
 
-// A reference named in the samplesheet, resolved under params.reference_dir.
+// A reference named in the samplesheet, looked up under params.reference_dir.
 // The name may carry its extension or not: the cluster samplesheets write
 // bare names ('CHOWT_genome'), so the same extensions are tried here.
-def resolveReference(String name) {
+// Null when there is no such file.
+
+def findReference(String name, List extensions = ['.fa', '.fasta', '.fna', '.fa.gz', '.fasta.gz', '.fna.gz']) {
     def given = file("${params.reference_dir}/${name}")
-    if (given.exists())
+    if (given.exists() && !given.isDirectory())
         return given
 
-    def extensions = ['.fa', '.fasta', '.fna', '.fa.gz', '.fasta.gz', '.fna.gz']
-    def found = extensions
+    return extensions
         .collect { ext -> file("${params.reference_dir}/${name}${ext}") }
         .find { candidate -> candidate.exists() }
-    if (found)
-        return found
+}
 
-    error "No FASTA for '${name}' in ${params.reference_dir} (tried the name as given, and .fa/.fasta/.fna, plain and .gz)"
+def stripFasta(String name) {
+    return name.replaceFirst(/\.(fa|fasta|fna)(\.gz)?$/, '')
+}
+
+// The reference for one samplesheet row, as one of:
+//   [type: 'separate', genome: Path, construct: Path]  -- BUILD_REFERENCE joins them
+//   [type: 'prebuilt', fasta: Path]                    -- already joined
+//
+// Separate FASTAs win when both are there. A prebuilt one is the file an
+// earlier run's BUILD_REFERENCE published, named <genome>__<construct>.fa, so
+// a reference folder holding only those works with the same samplesheet. It
+// is looked for uncompressed only: samtools faidx cannot index plain gzip.
+def resolveReferences(String genome_name, String construct_name) {
+    def genome    = findReference(genome_name)
+    def construct = findReference(construct_name)
+    if (genome && construct)
+        return [type: 'separate', genome: genome, construct: construct]
+
+    def pair     = "${stripFasta(file(genome_name).name)}__${stripFasta(file(construct_name).name)}"
+    def prebuilt = findReference(pair, ['.fa', '.fasta', '.fna'])
+    if (prebuilt)
+        return [type: 'prebuilt', fasta: prebuilt]
+
+    def missing = [genome ? null : genome_name, construct ? null : construct_name].findAll()
+    error "No FASTA for ${missing.collect { n -> "'${n}'" }.join(' or ')} in ${params.reference_dir}\n" +
+          "       (tried the name as given, and .fa/.fasta/.fna, plain and .gz),\n" +
+          "       and no prebuilt combined reference '${pair}.fa/.fasta/.fna' there either."
 }
 
 // Name of the genome+construct pair, used to key the reference channels and to
 // name the built files. Basenames only: the samplesheet may give sub-paths.
-def pairTag(genome, construct) {
-    def genome_name    = genome.name.replaceFirst(/\.(fa|fasta|fna)(\.gz)?$/, '')
-    def construct_name = construct.name.replaceFirst(/\.(fa|fasta|fna)(\.gz)?$/, '')
-    return "${genome_name}__${construct_name}"
+// For a prebuilt reference it is the file's own name, which is the same thing.
+def pairTag(Map ref) {
+    if (ref.type == 'prebuilt')
+        return stripFasta(ref.fasta.name)
+    return "${stripFasta(ref.genome.name)}__${stripFasta(ref.construct.name)}"
 }
 
 // One samplesheet column, matched the way the cluster scripts matched it:
@@ -151,8 +179,7 @@ workflow {
         .filter { row -> row.values().any { v -> v?.toString()?.trim() } }
         .map { row ->
             def sample    = requiredColumn(row, 'sample')
-            def genome    = resolveReference(requiredColumn(row, 'reference_genome'))
-            def construct = resolveReference(requiredColumn(row, 'additional'))
+            def ref       = resolveReferences(requiredColumn(row, 'reference_genome'), requiredColumn(row, 'additional'))
 
             // Sample names repeat across ReadSets (same clone, two runs), so
             // outputs are keyed on all three or they collide.
@@ -165,31 +192,47 @@ workflow {
                 sample_name : sample,
                 readset     : readset,
                 barcode     : barcode,
-                tag         : pairTag(genome, construct),
+                tag         : pairTag(ref),
                 platform    : column(row, 'platform') ?: 'ONT',
                 preset      : params.preset,
             ]
-            tuple(meta, genome, construct, readsIn(requiredColumn(row, 'fastq_path'), samplesheet_dir))
+            tuple(meta, ref, readsIn(requiredColumn(row, 'fastq_path'), samplesheet_dir))
         }
 
     // ---------------------------------------------------------------------
     // Step 1: one combined genome+construct reference per pair
     // ---------------------------------------------------------------------
+    // A pair is either built from its two FASTAs, or was built on an earlier
+    // run and only needs its construct contig found (PREBUILT_REFERENCE).
+    // Either way the same three things come out per tag: the combined FASTA,
+    // the construct contig's name, and the construct on its own.
     pairs_ch = rows_ch
-        .map { meta, genome, construct, _reads -> tuple(meta.tag, genome, construct) }
+        .filter { _meta, ref, _reads -> ref.type == 'separate' }
+        .map { meta, ref, _reads -> tuple(meta.tag, ref.genome, ref.construct) }
+        .unique()
+    prebuilt_ch = rows_ch
+        .filter { _meta, ref, _reads -> ref.type == 'prebuilt' }
+        .map { meta, ref, _reads -> tuple(meta.tag, ref.fasta) }
         .unique()
 
     BUILD_REFERENCE(pairs_ch)
-    SAMTOOLS_FAIDX(BUILD_REFERENCE.out.fasta.map { tag, fasta -> tuple([id: tag], fasta) })
+    PREBUILT_REFERENCE(prebuilt_ch)
+
+    fasta_ch           = BUILD_REFERENCE.out.fasta.mix(prebuilt_ch)
+    contig_ch          = BUILD_REFERENCE.out.contig.mix(PREBUILT_REFERENCE.out.contig)
+    construct_fasta_ch = BUILD_REFERENCE.out.construct_fasta.mix(PREBUILT_REFERENCE.out.construct_fasta)
+
+    SAMTOOLS_FAIDX(fasta_ch.map { tag, fasta -> tuple([id: tag], fasta) })
 
     // Shared sequence between construct and genome produces fake junctions at a
     // FIXED construct coordinate in every sample. Read this report before
-    // believing any result.
-    CONSTRUCT_HOMOLOGY(pairs_ch)
+    // believing any result. A prebuilt FASTA is searched whole: its construct
+    // is in it, and CONSTRUCT_HOMOLOGY drops that self-hit.
+    CONSTRUCT_HOMOLOGY(pairs_ch.mix(prebuilt_ch.join(PREBUILT_REFERENCE.out.construct_fasta)))
 
     // tuple(tag, fasta, fai, construct contig name)
-    reference_ch = BUILD_REFERENCE.out.fasta
-        .join(BUILD_REFERENCE.out.contig)
+    reference_ch = fasta_ch
+        .join(contig_ch)
         .join(SAMTOOLS_FAIDX.out.fai.map { meta, fai -> tuple(meta.id, fai) })
         .map { tag, fasta, contig, fai -> tuple(tag, fasta, fai, contig.text.trim()) }
 
@@ -200,7 +243,7 @@ workflow {
     // aligners take a single reads argument, and a bam_pass/barcodeNN folder
     // holds many. For dorado that join is `samtools cat` (BGZF block copy, tags
     // intact); for minimap2 the BAMs have to be decoded to FASTQ.
-    PREPARE_READS(rows_ch.map { meta, _genome, _construct, reads ->
+    PREPARE_READS(rows_ch.map { meta, _ref, reads ->
         tuple(meta + [read_type: reads.type], reads.files)
     })
 
@@ -257,7 +300,7 @@ workflow {
     if (params.architecture.enabled) {
         architecture_in = EXTRACT_CONSTRUCT_READS.out.sam
             .map { meta, sam -> tuple(meta.tag, meta, sam) }
-            .combine(BUILD_REFERENCE.out.construct_fasta, by: 0)
+            .combine(construct_fasta_ch, by: 0)
             .map { _tag, meta, sam, construct_fasta -> tuple(meta, sam, construct_fasta) }
 
         READ_ARCHITECTURE(architecture_in, file("${projectDir}/" + params.scripts.py_architecture, checkIfExists: true))
@@ -266,6 +309,7 @@ workflow {
 
     publish:
     samplesheet     = samplesheet_ch
+    // Built references only: a prebuilt one is already where it came from.
     reference       = BUILD_REFERENCE.out.fasta.map { _tag, fasta -> fasta }
     reference_fai   = SAMTOOLS_FAIDX.out.fai
     homology        = CONSTRUCT_HOMOLOGY.out.report

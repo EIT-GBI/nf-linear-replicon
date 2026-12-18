@@ -1,22 +1,22 @@
 # A real run on the cluster.
 #
-# Download this file into your run folder, change the two paths below, and
+# Download this file into your run folder, change the three paths below, and
 # submit from that folder:
 #
 #   curl -O https://raw.githubusercontent.com/EIT-GBI/nf-linear-replicon/main/params.cluster.yaml
 #   nano params.cluster.yaml
 #
-#   export NXF_WORK=/mnt/lustre/projects/bioinformatics/runs/20261023   # before submitting
 #   module load nextflow
 #   sbatch -J nf-linear-replicon -p cpu -t 2-00:00:00 \
 #     --wrap='nextflow run EIT-GBI/nf-linear-replicon -latest \
 #             -params-file params.cluster.yaml -profile cluster -resume'
 #
-# NXF_WORK is where Nextflow keeps its large temporary data -- hundreds of GB of
+# work_dir is where Nextflow keeps its large temporary data -- hundreds of GB of
 # intermediate BAMs. Point it well away from this folder so it can be deleted
-# wholesale at the end without ever touching the results. Export it in the same
-# shell you submit from, every time: without it Nextflow starts a fresh work
-# folder and -resume reuses nothing.
+# wholesale at the end without ever touching the results. Because it is written
+# here, every resubmit with this file finds the same work folder and -resume
+# reuses what is done; no `export NXF_WORK` to remember. (Leave it out and
+# $NXF_WORK, then ./work, is used instead.)
 #
 # The reference folder holds the host genome and one FASTA per construct. The
 # samplesheet names them in its reference_genome and additional_reference
@@ -28,8 +28,13 @@
 samplesheet:   '/mnt/lustre/projects/bioinformatics/data/ont/wei_linear_replicon/20261023/samplesheet.csv'
 reference_dir: '/mnt/lustre/projects/bioinformatics/data/ont/wei_linear_replicon/ref'
 
+# The work folder: one per dataset, outside the run folder, on /mnt/lustre.
+# Nextflow creates it if it does not exist.
+work_dir:      '/mnt/lustre/projects/bioinformatics/runs/20261023'
+
 # Results are published as hard links into the work folder, and a hard link
-# cannot cross filesystems -- so keep outdir inside the run folder.
+# cannot cross filesystems -- so keep outdir inside the run folder, on the same
+# filesystem as work_dir.
 outdir:        './results'
 
 alignment:
