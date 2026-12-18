@@ -68,14 +68,13 @@ DATASET_NAME=20261023
 ```bash
 PROJECT=/mnt/lustre/projects/bioinformatics
 RUN_DIR=$PROJECT/data/ont/wei_linear_replicon/$DATASET_NAME
-export NXF_WORK=$PROJECT/runs/$DATASET_NAME
 
-mkdir -p $RUN_DIR $NXF_WORK
+mkdir -p $RUN_DIR
 cd $RUN_DIR
 
 # 2. your samplesheet (see below) goes here, then fetch the settings file and
-#    edit the two paths at the top of it. samplesheet: must name the CSV file,
-#    not the folder it is in.
+#    edit the three paths at the top of it: samplesheet (the CSV file, not the
+#    folder it is in), reference_dir, and work_dir ($PROJECT/runs/$DATASET_NAME).
 curl -O https://raw.githubusercontent.com/EIT-GBI/nf-linear-replicon/main/params.cluster.yaml
 nano params.cluster.yaml
 
@@ -86,21 +85,21 @@ sbatch -J nf-linear-replicon -p cpu -t 2-00:00:00 \
   --wrap='nextflow run EIT-GBI/nf-linear-replicon -latest -params-file params.cluster.yaml -profile cluster -resume'
 ```
 
-> **Export `NXF_WORK` in the same shell you submit from, every time.** Without
-> it Nextflow starts a fresh work folder, `-resume` finds nothing, and every
-> alignment runs again.
+> **The work folder is `work_dir` in the params file.** Written there, every
+> resubmit finds the same work folder and `-resume` reuses what is done. Leave
+> it out and Nextflow falls back to `$NXF_WORK`, then `./work`; `-w` on the
+> command line overrides all three.
 
 `-resume` reuses everything already finished, so changing a threshold re-runs
 the analysis in minutes without realigning anything.
 
-On a laptop, the same shape — a folder, the params file edited in it, and a work
-folder of your choosing:
+On a laptop, the same shape — a folder, the params file edited in it, with
+`work_dir` set to a folder of your choosing (e.g. `~/nf-work/my-run`):
 
 ```bash
 mkdir -p ~/my-run && cd ~/my-run
 curl -O https://raw.githubusercontent.com/EIT-GBI/nf-linear-replicon/main/params.cluster.yaml
 nano params.cluster.yaml
-export NXF_WORK=~/nf-work/my-run
 nextflow run EIT-GBI/nf-linear-replicon -latest -params-file params.cluster.yaml -profile docker -resume
 ```
 
@@ -129,6 +128,20 @@ CONTROL,20260928,barcode09,CHOWT_genome,LP247_maxi,/path/to/run/fastq_pass/barco
 | `readset`, `barcode` | optional, but outputs are keyed on `sample__readset__barcode`, so without them two libraries of one clone collide |
 | `reference_genome`, `additional_reference` | file names under `--reference_dir`. The extension may be left off: `.fa`, `.fasta`, `.fna` and their `.gz` forms are all tried |
 | `fastq_path` | a **folder**, searched recursively. A relative path is taken relative to the samplesheet |
+
+**A reference folder of prebuilt references works too.** If the separate
+genome and construct FASTAs are not in `reference_dir` but
+`<reference_genome>__<additional_reference>.fa` is — the combined FASTA an
+earlier run published under `ref/` — that file is used as it is.
+`BUILD_REFERENCE` is skipped for that pair. The construct is taken to be the
+one contig that is not a host accession (`host_contig_prefixes`), and more or
+fewer than one is a hard error. When both kinds are there, the separate
+FASTAs win.
+
+**A barcode folder may hold thousands of FASTQ chunks.** MinKNOW writes
+`fastq_pass/barcodeNN/*_0.fastq.gz … *_3978.fastq.gz`; point `fastq_path` at
+the folder and `PREPARE_READS` checks each and joins them into one file
+before alignment.
 
 **Headers are matched loosely**, as the cluster scripts matched them:
 case-insensitively, trimmed, CRLF- and BOM-safe, and **by prefix** — so

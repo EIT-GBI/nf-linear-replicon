@@ -19,7 +19,14 @@ process CONSTRUCT_HOMOLOGY {
     """
     set -euo pipefail
 
-    minimap2 ${args} -t ${task.cpus} ${genome} ${construct} > ${tag}.homology.paf
+    # The genome may be a prebuilt combined FASTA that already holds the
+    # construct (PREBUILT_REFERENCE). Its hit on its own copy is not homology,
+    # so hits whose target is a construct contig are dropped. For a plain
+    # genome there are none, and this changes nothing.
+    grep '^>' ${construct} | sed 's/^>//' | awk '{print \$1}' > construct_names.txt
+    minimap2 ${args} -t ${task.cpus} ${genome} ${construct} \\
+        | awk 'NR == FNR { self[\$1] = 1; next } !(\$6 in self)' construct_names.txt - \\
+        > ${tag}.homology.paf
 
     {
         hits=\$(wc -l < ${tag}.homology.paf | tr -d ' ')

@@ -105,10 +105,10 @@ Then set both paths and go into the run folder:
 PROJECT=/mnt/lustre/projects/bioinformatics
 
 RUN_DIR=$PROJECT/data/ont/wei_linear_replicon/$DATASET_NAME
-export NXF_WORK=$PROJECT/runs/$DATASET_NAME
 
-mkdir -p $RUN_DIR $NXF_WORK
+mkdir -p $RUN_DIR
 cd $RUN_DIR
+echo $PROJECT/runs/$DATASET_NAME     # your work folder: goes in the settings file
 ```
 
 The run folder sits **with the data** it belongs to, under
@@ -118,13 +118,16 @@ intermediate BAMs and gets deleted wholesale in
 [Step 9](#step-9--clean-up-and-move-the-results-off-lustre). Keeping it out of
 the run folder means that deletion can never touch your results.
 
-`NXF_WORK` is the setting Nextflow reads to know where its work folder is.
+You tell Nextflow where the work folder is with `work_dir` in the settings
+file ([Step 5](#step-5--download-the-settings-file-and-edit-it)); it creates the folder
+itself. Because it is written in the file, every resubmit with that file finds
+the same work folder, and `-resume` reuses everything already finished.
 
-> **Export `NXF_WORK` before every submit, in the same shell.** It is an
-> environment variable, so it is gone when you log out. Submit without it and
-> Nextflow starts a *fresh* work folder inside your run folder — which means
-> `-resume` finds nothing and every alignment runs again from scratch. This is
-> the single easiest way to throw away a day of compute.
+> **Do not leave `work_dir` out.** Without it Nextflow falls back to the
+> `NXF_WORK` environment variable, and without that to a fresh `work/` inside
+> your run folder — which means `-resume` finds nothing and every alignment
+> runs again from scratch. (`-w <folder>` on the command line overrides all of
+> these.)
 
 > **Keep `outdir` inside the run folder** (the settings file has it as
 > `./results`). The pipeline publishes results as **hard links** into the work
@@ -223,12 +226,14 @@ curl -O https://raw.githubusercontent.com/EIT-GBI/nf-linear-replicon/main/params
 nano params.cluster.yaml
 ```
 
-Change the two paths at the top to your own run. `samplesheet` must name the
-**CSV file**, not the folder it sits in:
+Change the three paths at the top to your own run. `samplesheet` must name the
+**CSV file**, not the folder it sits in, and `work_dir` is the
+`runs/<dataset>` folder from Step 2:
 
 ```yaml
 samplesheet:   "/mnt/lustre/projects/bioinformatics/data/ont/wei_linear_replicon/20261023/samplesheet.csv"
 reference_dir: "/mnt/lustre/projects/bioinformatics/data/ont/wei_linear_replicon/ref"
+work_dir:      "/mnt/lustre/projects/bioinformatics/runs/20261023"
 outdir:        "./results"
 ```
 
@@ -253,11 +258,11 @@ Save with `Ctrl-O`, `Enter`, then `Ctrl-X`.
 
 ## Step 6 — Start the run
 
-From your run folder, check the work folder is still set — this should print the
-`runs/<dataset>` path from Step 2, not an empty line:
+From your run folder, check the work folder is set — this should print the
+`runs/<dataset>` path from Step 2:
 
 ```bash
-echo $NXF_WORK
+grep work_dir params.cluster.yaml
 ```
 
 Then submit:
@@ -285,7 +290,7 @@ laptop.
 
 | Part | What it does |
 | --- | --- |
-| `module load nextflow` | Makes Nextflow available. The job inherits it, and `NXF_WORK`, from your session |
+| `module load nextflow` | Makes Nextflow available. The job inherits it from your session |
 | `-J nf-linear-replicon` | Names the job, so you can spot it in `squeue` |
 | `-p cpu` | This job is only Nextflow itself; the pipeline steps ask for their own nodes |
 | `-t 2-00:00:00` | Two days. Nextflow lives as long as the whole pipeline |
@@ -359,7 +364,8 @@ Before assuming it is space, check that it is not:
 
 ```bash
 df -h /mnt/lustre
-dd if=/dev/zero of=$NXF_WORK/spacetest bs=1M count=50000; rm -f $NXF_WORK/spacetest
+WORK=<your work_dir>
+dd if=/dev/zero of=$WORK/spacetest bs=1M count=50000; rm -f $WORK/spacetest
 ```
 
 `Disk quota exceeded` or `No space left on device` is a real ceiling and the
@@ -517,9 +523,8 @@ work folder:
 ```bash
 mkdir -p ~/my-run && cd ~/my-run
 curl -O https://raw.githubusercontent.com/EIT-GBI/nf-linear-replicon/main/params.cluster.yaml
-nano params.cluster.yaml          # the three paths at the top
+nano params.cluster.yaml          # the paths at the top; work_dir e.g. ~/nf-work/my-run
 
-export NXF_WORK=~/nf-work/my-run
 nextflow run EIT-GBI/nf-linear-replicon -latest \
     -params-file params.cluster.yaml -profile docker -resume
 ```

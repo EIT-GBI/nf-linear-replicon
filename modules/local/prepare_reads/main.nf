@@ -60,10 +60,15 @@ process PREPARE_READS {
     elif [ "\$#" -eq 1 ] && [ "\${1##*.}" = gz ]; then
         ln -s "\$1" ${meta.id}.reads.fastq.gz    # nothing to join
     else
-        # gzip members concatenate, so joining .gz files is just cat
+        # gzip members concatenate, so joining .gz files is just a byte copy.
+        # dd, not cat: coreutils >=9.0 cat uses copy_file_range() when stdout
+        # is a regular file, and that returns ENODATA on Lustre -- see
+        # BUILD_REFERENCE. MinKNOW writes thousands of chunks per barcode
+        # (fastq_pass/barcodeNN/*_0.fastq.gz ... *_3978.fastq.gz); this is
+        # where they become one file.
         for fastq in ${reads}; do
             case "\$fastq" in
-                *.gz) cat "\$fastq" ;;
+                *.gz) dd if="\$fastq" bs=4M status=none ;;
                 *)    gzip -1 -c "\$fastq" ;;
             esac
         done > ${meta.id}.reads.fastq.gz

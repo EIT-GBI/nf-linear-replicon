@@ -127,6 +127,71 @@ nextflow_pipeline {
         }
     }
 
+    test("a barcode folder of MinKNOW FASTQ chunks is joined into one sample") {
+
+        options "-output-dir $outputDir"
+
+        when {
+            params {
+                outdir      = "$outputDir"
+                // SAMPLE1/rep1's reads split across three *_N.fastq.gz files,
+                // the way fastq_pass/barcodeNN holds them
+                samplesheet = "${projectDir}/assets/samplesheet_test_chunked.csv"
+            }
+        }
+
+        then {
+            assert workflow.success
+
+            // one join per sample, not one task per chunk
+            assert workflow.trace.tasks().count { it.name.startsWith('PREPARE_READS') } == 1
+
+            // and no read lost in the join: the same 6 reads as the single file
+            def positions = new File("$outputDir/results/junction_positions.csv").readLines()
+                .drop(1).collect { it.split(',') }
+            def planted = positions.find { it[1] == 'NC_900001.1' && Math.abs((it[2] as int) - 20000) <= 100 }
+
+            assert planted != null
+            assert planted[3] as int == 6
+            assert planted[7] as int == 1200
+        }
+    }
+
+    test("a prebuilt combined reference gives the same junction, without rebuilding it") {
+
+        options "-output-dir $outputDir"
+
+        when {
+            params {
+                outdir        = "$outputDir"
+                // holds only cho_mini__LP247_mini.fa: what an earlier run's
+                // BUILD_REFERENCE published, and no separate FASTAs
+                reference_dir = "${projectDir}/assets/test-data/references-prebuilt"
+            }
+        }
+
+        then {
+            assert workflow.success
+
+            def tasks = workflow.trace.tasks().collect { it.name }
+            assert !tasks.any { it.startsWith('BUILD_REFERENCE') }
+            assert tasks.count { it.startsWith('PREBUILT_REFERENCE') } == 1
+
+            def positions = new File("$outputDir/results/junction_positions.csv").readLines()
+                .drop(1).collect { it.split(',') }
+            def planted = positions.findAll { it[1] == 'NC_900001.1' && Math.abs((it[2] as int) - 20000) <= 100 }
+
+            assert planted.size() == 2
+            assert planted.find { it[0].contains('rep1') }[3] as int == 6
+            assert planted.find { it[0].contains('rep2') }[3] as int == 5
+            assert planted.every { (it[7] as int) == 1200 }
+
+            // the construct's hit on its own copy is not reported as homology
+            def paf = new File("$outputDir/ref/cho_mini__LP247_mini.homology.paf").readLines()
+            assert !paf.any { it.split('\t')[5] == 'LP247_mini' }
+        }
+    }
+
     test("the length filter is what removes the background") {
 
         options "-output-dir $outputDir"
